@@ -8,182 +8,134 @@
 
 ### High-Level Pipeline Flow
 
-<div align="center">
-<svg width="100%" max-width="900" viewBox="0 0 900 520" xmlns="http://www.w3.org/2000/svg" style="background: #0d1117; border-radius: 8px; padding: 20px;">
-  <!-- Title -->
-  <text x="450" y="35" text-anchor="middle" font-family="system-ui, sans-serif" font-size="18" font-weight="600" fill="#e6edf3">CI Pipeline: PLAN → RUN (Parallel) → MERGE → LEARN</text>
+```mermaid
+flowchart LR
+    subgraph Pipeline["CI Pipeline Stages"]
+        direction LR
+        PLAN["PLAN\n1 Pod (Planner)\n• List tests (--list)\n• Load durations.json\n• LPT bin packing\n• Write shards.json"]
+        RUN["RUN\nN Parallel Pods (2 CPU / 10 Gi)\n• Each runs assigned tests\n• --reporter=blob\n• Upload blob-report/ → S3\n• Upload failure artifacts → S3"]
+        MERGE["MERGE\n1 Pod (Planner)\n• Download all blobs\n• playwright merge-reports\n• Upload HTML + JSON → S3\n• Generate presigned URL"]
+        LEARN["LEARN\nSame pod as MERGE\n• Extract per-test durations\n• EMA update durations.json\n• Write to S3 (versioned)"]
+    end
 
-  <!-- Pipeline Stages -->
-  <g font-family="system-ui, sans-serif">
-    <!-- PLAN Stage -->
-    <rect x="40" y="60" width="180" height="120" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
-    <text x="130" y="90" text-anchor="middle" font-size="14" font-weight="600" fill="#58a6ff">PLAN</text>
-    <text x="130" y="115" text-anchor="middle" font-size="11" fill="#8b949e">1 Pod (Planner)</text>
-    <text x="130" y="138" text-anchor="middle" font-size="10" fill="#8b949e">• List tests (--list)</text>
-    <text x="130" y="153" text-anchor="middle" font-size="10" fill="#8b949e">• Load durations.json</text>
-    <text x="130" y="168" text-anchor="middle" font-size="10" fill="#8b949e">• LPT bin packing</text>
-    <text x="130" y="183" text-anchor="middle" font-size="10" fill="#8b949e">• Write shards.json</text>
+    subgraph Storage["S3 Artifact Store (IRSA)"]
+        BLOBS["blobs/<run>/shard-*/\n3-day retention"]
+        REPORTS["reports/<run>/\n30-90 day retention\nHTML + JSON"]
+        DURATIONS["durations/<project>/durations.json\n365-day retention\nVersioned"]
+        ARTIFACTS["artifacts/<run>/shard-*/\nFailure videos, traces, screenshots"]
+    end
 
-    <!-- Arrow PLAN → RUN -->
-    <path d="M220 120 L280 120" stroke="#58a6ff" stroke-width="2" marker-end="url(#arrow)"/>
+    subgraph Autoscaling["Karpenter Autoscaling"]
+        NODEPOOL["NodePool: ci\n• Labels: workload=ci\n• Taint: ci=true:NoSchedule\n• Spot preferred + on-demand fallback\n• Instance: 8-16 vCPU\n• Root: 100-200 GiB gp3\n• Scale-to-zero after run\n• CPU limit: MAX_SHARDS × 2"]
+    end
 
-    <!-- RUN Stage (Parallel Shards) -->
-    <rect x="280" y="40" width="340" height="160" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
-    <text x="450" y="70" text-anchor="middle" font-size="14" font-weight="600" fill="#58a6ff">RUN</text>
-    <text x="450" y="92" text-anchor="middle" font-size="11" fill="#8b949e">N Parallel Pods (2 CPU / 10 Gi)</text>
+    PLAN --> RUN
+    RUN --> MERGE
+    MERGE --> LEARN
+    RUN -.->|upload blobs| BLOBS
+    RUN -.->|upload artifacts| ARTIFACTS
+    MERGE -.->|download blobs| BLOBS
+    MERGE -.->|upload report| REPORTS
+    LEARN -.->|read/write| DURATIONS
+    RUN -.->|triggers| NODEPOOL
+    NODEPOOL -.->|provides nodes| RUN
 
-    <!-- Shard pods visual -->
-    <g transform="translate(310, 110)">
-      <rect x="0" y="0" width="90" height="55" rx="4" fill="#0d1117" stroke="#238636" stroke-width="1"/>
-      <text x="45" y="22" text-anchor="middle" font-size="10" font-weight="600" fill="#3fb950">Shard 1</text>
-      <text x="45" y="40" text-anchor="middle" font-size="9" fill="#8b949e">blob-report/ → S3</text>
-    </g>
-    <g transform="translate(420, 110)">
-      <rect x="0" y="0" width="90" height="55" rx="4" fill="#0d1117" stroke="#238636" stroke-width="1"/>
-      <text x="45" y="22" text-anchor="middle" font-size="10" font-weight="600" fill="#3fb950">Shard 2</text>
-      <text x="45" y="40" text-anchor="middle" font-size="9" fill="#8b949e">blob-report/ → S3</text>
-    </g>
-    <g transform="translate(530, 110)">
-      <rect x="0" y="0" width="90" height="55" rx="4" fill="#0d1117" stroke="#238636" stroke-width="1"/>
-      <text x="45" y="22" text-anchor="middle" font-size="10" font-weight="600" fill="#3fb950">Shard N</text>
-      <text x="45" y="40" text-anchor="middle" font-size="9" fill="#8b949e">blob-report/ → S3</text>
-    </g>
+    classDef stage fill:#161b22,stroke:#30363d,stroke-width:1.5,color:#e6edf3
+    classDef storage fill:#161b22,stroke:#d29922,stroke-width:1.5,color:#e6edf3
+    classDef auto fill:#161b22,stroke:#a371f7,stroke-width:1.5,color:#e6edf3
 
-    <!-- Arrow RUN → MERGE -->
-    <path d="M620 120 L680 120" stroke="#58a6ff" stroke-width="2" marker-end="url(#arrow)"/>
-
-    <!-- MERGE Stage -->
-    <rect x="680" y="60" width="180" height="120" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
-    <text x="770" y="90" text-anchor="middle" font-size="14" font-weight="600" fill="#58a6ff">MERGE</text>
-    <text x="770" y="115" text-anchor="middle" font-size="11" fill="#8b949e">1 Pod (Planner)</text>
-    <text x="770" y="138" text-anchor="middle" font-size="10" fill="#8b949e">• Download blobs</text>
-    <text x="770" y="153" text-anchor="middle" font-size="10" fill="#8b949e">• playwright merge-reports</text>
-    <text x="770" y="168" text-anchor="middle" font-size="10" fill="#8b949e">• Upload HTML + JSON</text>
-    <text x="770" y="183" text-anchor="middle" font-size="10" fill="#8b949e">• S3 + Presigned URL</text>
-
-    <!-- Arrow MERGE → LEARN -->
-    <path d="M130 190 L130 250" stroke="#58a6ff" stroke-width="2" marker-end="url(#arrow)"/>
-
-    <!-- LEARN Stage -->
-    <rect x="40" y="250" width="180" height="100" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
-    <text x="130" y="275" text-anchor="middle" font-size="14" font-weight="600" fill="#58a6ff">LEARN</text>
-    <text x="130" y="295" text-anchor="middle" font-size="11" fill="#8b949e">Same pod as MERGE</text>
-    <text x="130" y="315" text-anchor="middle" font-size="10" fill="#8b949e">• Per-test durations</text>
-    <text x="130" y="330" text-anchor="middle" font-size="10" fill="#8b949e">• EMA update</text>
-    <text x="130" y="345" text-anchor="middle" font-size="10" fill="#8b949e">• Write durations.json</text>
-
-    <!-- S3 Artifact Store -->
-    <rect x="300" y="230" width="300" height="140" rx="8" fill="#161b22" stroke="#d29922" stroke-width="1.5"/>
-    <text x="450" y="255" text-anchor="middle" font-size="14" font-weight="600" fill="#d29922">S3 Artifact Store (IRSA)</text>
-    <text x="450" y="280" text-anchor="middle" font-size="10" fill="#8b949e">• blobs/&lt;run&gt;/shard-*/ (3d retention)</text>
-    <text x="450" y="295" text-anchor="middle" font-size="10" fill="#8b949e">• reports/&lt;run&gt;/ (30-90d retention)</text>
-    <text x="450" y="310" text-anchor="middle" font-size="10" fill="#8b949e">• durations/&lt;project&gt;/durations.json (365d, versioned)</text>
-    <text x="450" y="325" text-anchor="middle" font-size="10" fill="#8b949e">• artifacts/&lt;run&gt;/shard-*/ (failure videos, traces)</text>
-
-    <!-- Karpenter Autoscaling -->
-    <rect x="650" y="230" width="190" height="140" rx="8" fill="#161b22" stroke="#a371f7" stroke-width="1.5"/>
-    <text x="745" y="255" text-anchor="middle" font-size="14" font-weight="600" fill="#a371f7">Karpenter</text>
-    <text x="745" y="280" text-anchor="middle" font-size="10" fill="#8b949e">• NodePool: ci (spot preferred)</text>
-    <text x="745" y="295" text-anchor="middle" font-size="10" fill="#8b949e">• Taint: ci=true:NoSchedule</text>
-    <text x="745" y="310" text-anchor="middle" font-size="10" fill="#8b949e">• Scale-to-zero after run</text>
-    <text x="745" y="325" text-anchor="middle" font-size="10" fill="#8b949e">• CPU limit: MAX_SHARDS × 2</text>
-
-    <!-- Jenkins Controller -->
-    <rect x="40" y="370" width="820" height="80" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
-    <text x="450" y="395" text-anchor="middle" font-size="14" font-weight="600" fill="#e6edf3">Jenkins Controller (Stable, System Node Group)</text>
-    <text x="450" y="418" text-anchor="middle" font-size="10" fill="#8b949e">• JCasC Configuration • Kubernetes Plugin • Pod Templates • Credentials/IRSA • Build Orchestration</text>
-
-    <!-- Arrow definitions -->
-    <defs>
-      <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
-        <path d="M0,0 L0,6 L9,3 z" fill="#58a6ff"/>
-      </marker>
-    </defs>
-  </g>
-</svg>
-</div>
+    class PLAN,RUN,MERGE,LEARN stage
+    class BLOBS,REPORTS,DURATIONS,ARTIFACTS storage
+    class NODEPOOL auto
+```
 
 ---
 
 ### Infrastructure Architecture (AWS EKS)
 
-<div align="center">
-<svg width="100%" max-width="1000" viewBox="0 0 1000 600" xmlns="http://www.w3.org/2000/svg" style="background: #0d1117; border-radius: 8px; padding: 20px;">
-  <text x="500" y="35" text-anchor="middle" font-family="system-ui, sans-serif" font-size="18" font-weight="600" fill="#e6edf3">AWS EKS Infrastructure — Terraform Modules</text>
+```mermaid
+flowchart TB
+    subgraph AWS["AWS Account / Region"]
+        subgraph VPC["VPC (3 AZs) - Network Module"]
+            direction TB
+            subgraph AZA["AZ-A"]
+                PRIV_A["Private Subnet\n(CI nodes)"]
+                PUB_A["Public Subnet\n(ALB/NAT)"]
+            end
+            subgraph AZB["AZ-B"]
+                PRIV_B["Private Subnet\n(CI nodes)"]
+                PUB_B["Public Subnet\n(ALB/NAT)"]
+            end
+            subgraph AZC["AZ-C"]
+                PRIV_C["Private Subnet\n(CI nodes)"]
+                PUB_C["Public Subnet\n(ALB/NAT)"]
+            end
+            S3GW["S3 Gateway Endpoint\n(free, off NAT)"]
+        end
 
-  <!-- VPC Network Layer -->
-  <rect x="20" y="60" width="960" height="160" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
-  <text x="500" y="85" text-anchor="middle" font-family="system-ui, sans-serif" font-size="14" font-weight="600" fill="#58a6ff">Network Module (VPC, 3 AZs)</text>
+        subgraph EKS["EKS Cluster Module"]
+            CP["Control Plane\n• OIDC Provider for IRSA\n• Private endpoint"]
+            SYS_NG["Managed Node Group: system\n2× t3.medium (on-demand)\n• CoreDNS, Karpenter\n• Jenkins Controller\n• EBS CSI Driver"]
+            ADDONS["Add-ons\nVPC CNI • CoreDNS • kube-proxy\nEBS CSI Driver"]
+            ECR["ECR Repository\npw-tests image\nLifecycle: keep last N tags"]
+        end
 
-  <!-- AZs -->
-  <g font-family="system-ui, sans-serif" font-size="10">
-    <rect x="40" y="100" width="300" height="100" rx="4" fill="#0d1117" stroke="#238636" stroke-width="1"/>
-    <text x="190" y="118" text-anchor="middle" font-weight="600" fill="#3fb950">AZ-A</text>
-    <text x="190" y="135" text-anchor="middle" fill="#8b949e">Private Subnet (CI nodes)</text>
-    <text x="190" y="150" text-anchor="middle" fill="#8b949e">Public Subnet (ALB/NAT)</text>
+        subgraph Autoscaling["Karpenter (on system nodes)"]
+            KP_CTRL["Karpenter Controller"]
+            NODEPOOL["NodePool: ci\n• Labels: workload=ci\n• Taint: ci=true:NoSchedule\n• Capacity: spot + on-demand fallback\n• Instance types: 8-16 vCPU\n• Root volume: 100-200 GiB gp3\n• Consolidation + scale-to-zero\n• CPU limit: MAX_SHARDS × 2"]
+        end
 
-    <rect x="350" y="100" width="300" height="100" rx="4" fill="#0d1117" stroke="#238636" stroke-width="1"/>
-    <text x="500" y="118" text-anchor="middle" font-weight="600" fill="#3fb950">AZ-B</text>
-    <text x="500" y="135" text-anchor="middle" fill="#8b949e">Private Subnet (CI nodes)</text>
-    <text x="500" y="150" text-anchor="middle" fill="#8b949e">Public Subnet (ALB/NAT)</text>
+        subgraph Jenkins_["Jenkins (Helm + JCasC)"]
+            JENKINS_CTRL["Controller (on system nodes)\n• PVC: EBS gp3 for JENKINS_HOME\n• K8s Plugin preconfigured"]
+            POD_TEMPLATES["Pod Templates\n• pw-shard (2 CPU, 10 Gi)\n• pw-planner (1 CPU, 2 Gi)"]
+            AGENT_NS["Agent Namespace: jenkins-agents\n• ResourceQuota"]
+        end
 
-    <rect x="660" y="100" width="300" height="100" rx="4" fill="#0d1117" stroke="#238636" stroke-width="1"/>
-    <text x="810" y="118" text-anchor="middle" font-weight="600" fill="#3fb950">AZ-C</text>
-    <text x="810" y="135" text-anchor="middle" fill="#8b949e">Private Subnet (CI nodes)</text>
-    <text x="810" y="150" text-anchor="middle" fill="#8b949e">Public Subnet (ALB/NAT)</text>
-  </g>
+        subgraph S3_IAM["S3 + IAM (IRSA)"]
+            BUCKET["Artifacts Bucket\n• Versioning enabled\n• SSE encryption\n• Block public access"]
+            LIFECYCLE["Lifecycle Rules\n• blobs: 3 days\n• reports: 30-90 days\n• durations: 365 days"]
+            IRSA["IRSA Role: pw-ci\n• Scoped to run prefixes\n• s3:PutObject, GetObject, ListBucket\n• No static credentials"]
+        end
 
-  <!-- S3 Gateway Endpoint -->
-  <rect x="40" y="210" width="920" height="30" rx="4" fill="#0d1117" stroke="#d29922" stroke-width="1" stroke-dasharray="4,2"/>
-  <text x="500" y="230" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" fill="#d29922">S3 Gateway Endpoint (free, keeps S3 traffic off NAT)</text>
+        BUDGET["AWS Budgets Alert\nMonthly cost ceiling"]
+    end
 
-  <!-- EKS Cluster -->
-  <rect x="20" y="250" width="470" height="320" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
-  <text x="255" y="275" text-anchor="middle" font-family="system-ui, sans-serif" font-size="14" font-weight="600" fill="#58a6ff">EKS Cluster Module</text>
+    %% Connections
+    PRIV_A -.->|Karpenter launches| NODEPOOL
+    PRIV_B -.->|Karpenter launches| NODEPOOL
+    PRIV_C -.->|Karpenter launches| NODEPOOL
+    NODEPOOL -.->|CI pods run on| PRIV_A
+    NODEPOOL -.->|CI pods run on| PRIV_B
+    NODEPOOL -.->|CI pods run on| PRIV_C
 
-  <g font-family="system-ui, sans-serif" font-size="10" fill="#8b949e">
-    <rect x="40" y="295" width="430" height="50" rx="4" fill="#0d1117" stroke="#30363d"/>
-    <text x="60" y="320" font-weight="600" fill="#e6edf3">Control Plane</text>
-    <text x="255" y="338" text-anchor="middle">OIDC Provider for IRSA • Private endpoint</text>
+    SYS_NG -.->|hosts| KP_CTRL
+    SYS_NG -.->|hosts| JENKINS_CTRL
+    KP_CTRL --> NODEPOOL
 
-    <rect x="40" y="360" width="430" height="50" rx="4" fill="#0d1117" stroke="#30363d"/>
-    <text x="60" y="385" font-weight="600" fill="#e6edf3">Managed Node Group: system (2× t3.medium)</text>
-    <text x="255" y="403" text-anchor="middle">CoreDNS, Karpenter, Jenkins Controller, EBS CSI</text>
+    JENKINS_CTRL --> POD_TEMPLATES
+    POD_TEMPLATES -.->|shard pods| NODEPOOL
+    POD_TEMPLATES -.->|planner pods| SYS_NG
 
-    <rect x="40" y="425" width="430" height="50" rx="4" fill="#0d1117" stroke="#30363d"/>
-    <text x="60" y="450" font-weight="600" fill="#e6edf3">Add-ons</text>
-    <text x="255" y="468" text-anchor="middle">VPC CNI • CoreDNS • kube-proxy • EBS CSI Driver</text>
+    BUCKET --> LIFECYCLE
+    IRSA -.->|assumed by| POD_TEMPLATES
+    IRSA --> BUCKET
 
-    <rect x="40" y="490" width="430" height="50" rx="4" fill="#0d1117" stroke="#30363d"/>
-    <text x="60" y="515" font-weight="600" fill="#e6edf3">ECR Repository</text>
-    <text x="255" y="533" text-anchor="middle">pw-tests image • Lifecycle: keep last N tags</text>
-  </g>
+    S3GW -.->|S3 traffic| BUCKET
 
-  <!-- Karpenter + Jenkins -->
-  <rect x="510" y="250" width="470" height="320" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
-  <text x="745" y="275" text-anchor="middle" font-family="system-ui, sans-serif" font-size="14" font-weight="600" fill="#a371f7">Autoscaling & CI Runtime</text>
+    classDef vpc fill:#0d1117,stroke:#238636,stroke-width:1.5,color:#e6edf3
+    classDef eks fill:#161b22,stroke:#58a6ff,stroke-width:1.5,color:#e6edf3
+    classDef karp fill:#161b22,stroke:#a371f7,stroke-width:1.5,color:#e6edf3
+    classDef jen fill:#161b22,stroke:#58a6ff,stroke-width:1.5,color:#e6edf3
+    classDef s3 fill:#161b22,stroke:#d29922,stroke-width:1.5,color:#e6edf3
+    classDef bud fill:#161b22,stroke:#f85149,stroke-width:1.5,color:#e6edf3
 
-  <g font-family="system-ui, sans-serif" font-size="10" fill="#8b949e">
-    <rect x="530" y="295" width="430" height="70" rx="4" fill="#0d1117" stroke="#a371f7" stroke-width="1"/>
-    <text x="550" y="318" font-weight="600" fill="#a371f7">Karpenter Controller (on system nodes)</text>
-    <text x="745" y="340" text-anchor="middle">NodePool: ci • Labels: workload=ci • Taint: ci=true:NoSchedule</text>
-    <text x="745" y="355" text-anchor="middle">Capacity: spot + on-demand fallback • Instance: 8-16 vCPU • Root: 100-200 GiB gp3</text>
-
-    <rect x="530" y="380" width="430" height="70" rx="4" fill="#0d1117" stroke="#58a6ff" stroke-width="1"/>
-    <text x="550" y="403" font-weight="600" fill="#58a6ff">Jenkins (Helm + JCasC)</text>
-    <text x="745" y="425" text-anchor="middle">Namespace: jenkins • Controller on system nodes • PVC: EBS gp3 for JENKINS_HOME</text>
-    <text x="745" y="440" text-anchor="middle">Kubernetes Plugin • Pod Templates: pw-shard, pw-planner • Agent NS: jenkins-agents</text>
-
-    <rect x="530" y="465" width="430" height="70" rx="4" fill="#0d1117" stroke="#d29922" stroke-width="1"/>
-    <text x="550" y="488" font-weight="600" fill="#d29922">S3 + IAM (IRSA)</text>
-    <text x="745" y="510" text-anchor="middle">Bucket: versioned • Lifecycle: blobs 3d, reports 30-90d, durations 365d</text>
-    <text x="745" y="525" text-anchor="middle">Role: pw-ci • Scoped to run prefixes • No static credentials</text>
-
-    <rect x="530" y="550" width="430" height="15" rx="4" fill="#0d1117" stroke="#f85149" stroke-width="1"/>
-    <text x="745" y="560" text-anchor="middle" font-size="9" fill="#f85149">Budget Alert: AWS Budgets at monthly ceiling</text>
-  </g>
-</svg>
-</div>
+    class PRIV_A,PRIV_B,PRIV_C,PUB_A,PUB_B,PUB_C,S3GW vpc
+    class CP,SYS_NG,ADDONS,ECR eks
+    class KP_CTRL,NODEPOOL karp
+    class JENKINS_CTRL,POD_TEMPLATES,AGENT_NS jen
+    class BUCKET,LIFECYCLE,IRSA s3
+    class BUDGET bud
+```
 
 ---
 
