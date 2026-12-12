@@ -1,0 +1,65 @@
+# ============================================================
+# REQUIRED - Must be set before applying
+# ============================================================
+
+aws_region         = "us-east-1"
+aws_account_id     = "123456789012"  # REPLACE WITH YOUR ACCOUNT ID
+project            = "pw-ci"
+
+# ============================================================
+# TERRAFORM BACKEND (state storage)
+# ============================================================
+
+tfstate_bucket_name     = "pw-ci-tfstate-UNIQUE_NAME"  # REPLACE with globally unique name
+tfstate_lock_table_name = "pw-ci-tfstate-lock"
+
+# ============================================================
+# NETWORK
+# ============================================================
+
+vpc_cidr             = "10.0.0.0/16"
+public_subnet_cidrs  = ["10.0.0.0/20", "10.0.16.0/20", "10.0.32.0/20"]
+private_subnet_cidrs = ["10.0.64.0/20", "10.0.80.0/20", "10.0.96.0/20"]
+
+# ============================================================
+# EKS
+# ============================================================
+
+kubernetes_version = "1.29"
+
+# ============================================================
+# KARPENTER
+# ============================================================
+
+karpenter_version = "1.1.0"
+max_shards        = 40
+
+# ============================================================
+# JENKINS
+# ============================================================
+
+jenkins_admin_password = "CHANGE_ME_STRONG_PASSWORD"  # REPLACE with strong password
+jenkins_chart_version  = "5.0.0"
+
+# ============================================================
+# S3 ARTIFACTS
+# ============================================================
+
+artifacts_bucket_name = "pw-ci-artifacts-UNIQUE_NAME"  # REPLACE with globally unique name
+
+# ============================================================
+# BUDGET
+# ============================================================
+
+monthly_cost_ceiling = 100
+alert_email          = "your-email@example.com"  # REPLACE with your email
+
+# ============================================================
+# COMMON TAGS
+# ============================================================
+
+common_tags = {
+  project     = "pw-ci"
+  managed_by  = "terraform"
+  environment = "ci"
+}
